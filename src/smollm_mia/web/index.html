@@ -244,6 +244,7 @@
                 <div class="field-group">
                   <label for="analysis-text">Text to test</label>
                   <textarea id="analysis-text" rows="10" placeholder="Paste a passage here..."></textarea>
+                  <p class="field-help">Best results usually come from at least 2 to 4 sentences. Very short or random text is often too weak for a reliable source claim.</p>
                 </div>
                 <div class="toggle-row">
                   <label><input id="include-base-checkbox" type="checkbox" checked /> Compare against the base model too</label>
@@ -275,21 +276,39 @@
                 <div id="analysis-verdict" class="verdict-card empty">
                   Run an analysis to see the result here.
                 </div>
-                <div class="table-shell">
-                  <table id="analysis-table">
-                    <thead>
-                      <tr>
-                        <th>Model</th>
-                        <th>Mean loss</th>
-                        <th>Perplexity</th>
-                        <th>Gap vs best</th>
-                      </tr>
-                    </thead>
-                    <tbody></tbody>
-                  </table>
+                <div class="progress-shell">
+                  <div class="progress-track">
+                    <div id="analysis-progress-bar" class="progress-fill"></div>
+                  </div>
+                  <div class="progress-meta">
+                    <span id="analysis-progress-label">No active analysis</span>
+                    <strong id="analysis-progress-percent">0%</strong>
+                  </div>
+                </div>
+                <div id="analysis-highlight-cards" class="analysis-highlight-grid"></div>
+                <div class="analysis-explainer">
+                  <h3>Why the app thinks this</h3>
+                  <div id="analysis-why-list" class="stack-list compact"></div>
+                </div>
+                <div class="analysis-explainer">
+                  <h3>Model ranking</h3>
+                  <div id="analysis-ranking-list" class="stack-list compact"></div>
                 </div>
                 <details class="advanced-panel open-by-default" open>
                   <summary>Advanced evidence</summary>
+                  <div class="table-shell">
+                    <table id="analysis-table">
+                      <thead>
+                        <tr>
+                          <th>Model</th>
+                          <th>Mean loss</th>
+                          <th>Perplexity</th>
+                          <th>Gap vs best</th>
+                        </tr>
+                      </thead>
+                      <tbody></tbody>
+                    </table>
+                  </div>
                   <div id="pairwise-list" class="stack-list compact"></div>
                   <div id="token-panels" class="token-panels"></div>
                 </details>

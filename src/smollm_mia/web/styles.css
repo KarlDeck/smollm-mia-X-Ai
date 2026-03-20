@@ -486,6 +486,51 @@ textarea {
   overflow-x: auto;
 }
 
+.analysis-highlight-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.analysis-highlight-card,
+.analysis-why-card,
+.analysis-ranking-card {
+  padding: 16px 18px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.76);
+}
+
+.analysis-highlight-card strong,
+.analysis-ranking-card strong {
+  display: block;
+  margin-top: 8px;
+  font-size: 1.05rem;
+  color: var(--text);
+}
+
+.analysis-explainer {
+  margin-top: 18px;
+}
+
+.analysis-explainer h3 {
+  margin: 0 0 12px;
+  font-size: 1.02rem;
+}
+
+.analysis-ranking-card.is-top {
+  background: rgba(13, 138, 106, 0.08);
+  border-color: rgba(13, 138, 106, 0.22);
+}
+
+.analysis-ranking-meta {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
 table {
   width: 100%;
   border-collapse: collapse;

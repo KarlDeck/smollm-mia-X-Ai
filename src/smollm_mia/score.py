@@ -3,7 +3,10 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import threading
+from collections import OrderedDict
 from pathlib import Path
+from typing import Callable
 
 import torch
 from peft import AutoPeftModelForCausalLM
@@ -19,6 +22,10 @@ from smollm_mia.report import (
     TokenScore,
 )
 
+MODEL_CACHE_MAX_SIZE = 4
+_MODEL_CACHE: OrderedDict[str, tuple[object, object]] = OrderedDict()
+_MODEL_CACHE_LOCK = threading.Lock()
+
 
 def _sigmoid(x: float) -> float:
     return 1.0 / (1.0 + math.exp(-x))
@@ -30,6 +37,24 @@ def _best_device() -> str:
     if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
         return "mps"
     return "cpu"
+
+
+def _empty_device_cache() -> None:
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available() and hasattr(torch.mps, "empty_cache"):
+        torch.mps.empty_cache()
+
+
+def _evict_if_needed() -> None:
+    while len(_MODEL_CACHE) > MODEL_CACHE_MAX_SIZE:
+        _, (model, _) = _MODEL_CACHE.popitem(last=False)
+        try:
+            model.to("cpu")
+        except Exception:
+            pass
+        del model
+        _empty_device_cache()
 
 
 @torch.no_grad()
@@ -70,7 +95,23 @@ def score_text(model, tokenizer, text: str) -> ModelScore:
     )
 
 
-def load_model_and_tokenizer(model_path: str):
+def load_model_and_tokenizer(model_path: str) -> tuple[object, object, bool]:
+    with _MODEL_CACHE_LOCK:
+        cached = _MODEL_CACHE.get(model_path)
+        if cached is not None:
+            _MODEL_CACHE.move_to_end(model_path)
+            model, tokenizer = cached
+            target_device = _best_device()
+            try:
+                current_device = str(model.device)
+            except Exception:
+                current_device = ""
+            if current_device != target_device:
+                model = model.to(target_device)
+                model.eval()
+                _MODEL_CACHE[model_path] = (model, tokenizer)
+            return model, tokenizer, True
+
     try:
         model = AutoPeftModelForCausalLM.from_pretrained(model_path)
     except Exception:
@@ -81,7 +122,11 @@ def load_model_and_tokenizer(model_path: str):
     device = _best_device()
     model = model.to(device)
     model.eval()
-    return model, tokenizer
+    with _MODEL_CACHE_LOCK:
+        _MODEL_CACHE[model_path] = (model, tokenizer)
+        _MODEL_CACHE.move_to_end(model_path)
+        _evict_if_needed()
+    return model, tokenizer, False
 
 
 def parse_args() -> argparse.Namespace:
@@ -110,34 +155,56 @@ def build_prediction_summary(model_scores: list[ModelScore], base_model_name: st
     runner_up = ranked[1] if len(ranked) > 1 else None
     logprob_margin = best.total_logprob - (runner_up.total_logprob if runner_up else best.total_logprob)
     mean_nll_margin = (runner_up.mean_nll - best.mean_nll) if runner_up else 0.0
-    confidence_score = _sigmoid(mean_nll_margin * 6.0)
-    if confidence_score >= 0.85:
-        confidence_label = "strong"
-    elif confidence_score >= 0.65:
-        confidence_label = "moderate"
-    else:
-        confidence_label = "weak"
 
     base_model = next((item for item in ranked if item.model_name == base_model_name), None)
     best_beats_base_by = (base_model.mean_nll - best.mean_nll) if base_model and best.model_name != base_model_name else 0.0
-    weak_specificity = confidence_label == "weak" or mean_nll_margin < 0.03
+    best_neighborhood_gap = best.neighborhood.gap_vs_original_nll if best.neighborhood is not None else None
+    token_count = best.token_count
+    short_text = token_count < 32
+    medium_length_text = token_count >= 48
+    strong_length_text = token_count >= 80
+    weak_neighborhood = best_neighborhood_gap is not None and best_neighborhood_gap < 0.08
+    moderate_neighborhood = best_neighborhood_gap is None or best_neighborhood_gap >= 0.08
+    strong_neighborhood = best_neighborhood_gap is not None and best_neighborhood_gap >= 0.16
+    specific_margin_threshold = 0.45 if best_neighborhood_gap is not None else 0.65
+    effective_margin = min(mean_nll_margin, best_beats_base_by) if best.model_name != base_model_name else 0.0
+    confidence_inputs = [max(0.0, effective_margin)]
+    if best_neighborhood_gap is not None:
+        confidence_inputs.append(max(0.0, best_neighborhood_gap) * 2.0)
+    confidence_inputs.append(min(1.0, token_count / 80.0))
+    confidence_score = _sigmoid(sum(confidence_inputs) - 1.5)
+
+    if strong_length_text and strong_neighborhood and effective_margin >= 0.75:
+        confidence_label = "strong"
+    elif medium_length_text and moderate_neighborhood and effective_margin >= 0.45:
+        confidence_label = "moderate"
+    else:
+        confidence_label = "weak"
 
     if best.model_name == base_model_name:
         verdict_label = "Probably Not In Fine-Tuning Data"
         likely_in_training = False
         verdict_reason = "The unfine-tuned base model explained the text at least as well as every adapted model."
-    elif base_model is not None and best_beats_base_by < 0.03:
+    elif short_text:
         verdict_label = "No Specific Fine-Tuning Signal"
         likely_in_training = False
-        verdict_reason = "A fine-tuned model did not beat the base model by a meaningful loss margin."
-    elif weak_specificity:
+        verdict_reason = "The passage is too short for a reliable corpus-level attribution, so small score gaps should not be over-interpreted."
+    elif base_model is not None and best_beats_base_by < 0.25:
+        verdict_label = "No Specific Fine-Tuning Signal"
+        likely_in_training = False
+        verdict_reason = "A fine-tuned model was only slightly better than the base model, so this could still be generic language fit rather than corpus-specific evidence."
+    elif weak_neighborhood:
+        verdict_label = "No Specific Fine-Tuning Signal"
+        likely_in_training = False
+        verdict_reason = "Small edits to the passage scored almost as well as the original, which looks more like general style fit than memorized or corpus-specific wording."
+    elif effective_margin < specific_margin_threshold:
         verdict_label = "Weak Corpus Signal"
         likely_in_training = False
-        verdict_reason = "One fine-tuned model was slightly better, but the gap was too small to claim specific training-set evidence."
+        verdict_reason = "One fine-tuned model was the closest match, but it did not beat both the base model and the next-best corpus by a large enough margin."
     else:
         verdict_label = "Specific Corpus Signal"
         likely_in_training = True
-        verdict_reason = f"The best fine-tuned model outperformed both the runner-up and the base model with a meaningful margin."
+        verdict_reason = "The best fine-tuned model beat both the base model and the next-best corpus by a substantial margin."
 
     return PredictionSummary(
         predicted_model=best.model_name,
@@ -149,6 +216,9 @@ def build_prediction_summary(model_scores: list[ModelScore], base_model_name: st
         confidence_score=confidence_score,
         mean_nll_margin=mean_nll_margin,
         logprob_margin=logprob_margin,
+        best_beats_base_by=best_beats_base_by,
+        best_neighborhood_gap=best_neighborhood_gap,
+        token_count=token_count,
     )
 
 
@@ -175,14 +245,27 @@ def score_models(
     num_neighbors: int = 6,
     seed: int = 0,
     base_model_name: str = "base_model",
+    progress_callback: Callable[[float, str], None] | None = None,
 ) -> ScoreReport:
     model_scores: list[ModelScore] = []
-    for name, path in models.items():
-        model, tokenizer = load_model_and_tokenizer(path)
+    total_models = max(1, len(models))
+    for index, (name, path) in enumerate(models.items(), start=1):
+        base_fraction = (index - 1) / total_models
+        if progress_callback is not None:
+            progress_callback(base_fraction, f"[{index}/{total_models}] Loading {name}")
+        model, tokenizer, from_cache = load_model_and_tokenizer(path)
+        if progress_callback is not None:
+            action = "Reusing cached model for" if from_cache else "Scoring"
+            progress_callback(min(0.98, base_fraction + (0.35 / total_models)), f"[{index}/{total_models}] {action} {name}")
         score = score_text(model, tokenizer, text)
         score.model_name = name
 
         if run_neighborhood_test:
+            if progress_callback is not None:
+                progress_callback(
+                    min(0.98, base_fraction + (0.7 / total_models)),
+                    f"[{index}/{total_models}] Running neighborhood test for {name}",
+                )
             neighbors = make_neighbors(text, num_neighbors, seed=seed)
             neighbor_nlls = [score_text(model, tokenizer, neighbor).mean_nll for neighbor in neighbors]
             score.neighborhood = NeighborhoodSummary(
@@ -195,9 +278,13 @@ def score_models(
             )
 
         model_scores.append(score)
+        if progress_callback is not None:
+            progress_callback(index / total_models, f"[{index}/{total_models}] Finished {name}")
 
     prediction = build_prediction_summary(model_scores, base_model_name=base_model_name)
     pairwise = compare_models(model_scores)
+    if progress_callback is not None:
+        progress_callback(1.0, "Analysis finished")
     return ScoreReport(text=text, prediction=prediction, model_scores=model_scores, pairwise=pairwise)
 
 

@@ -71,6 +71,65 @@ SUGGESTED_CORPORA = [
     },
 ]
 
+SHARED_DEMO_MODELS = [
+    {
+        "id": "shared:kadeck/harry_potter_1Epoch",
+        "display_name": "Harry Potter Demo Adapter",
+        "path": "kadeck/harry_potter_1Epoch",
+        "relative_path": "kadeck/harry_potter_1Epoch",
+        "base_model": BASE_MODEL,
+        "source": {
+            "dataset_name": "elricwan/HarryPotter",
+            "dataset_split": "train",
+            "text_column": "content",
+        },
+        "counts": {},
+        "metrics": {
+            "train_loss": None,
+            "eval_loss": None,
+            "runtime_seconds": None,
+            "samples_per_second": None,
+        },
+        "loss_summary": {"latest_train_loss": None, "latest_eval_loss": None},
+        "loss_history": [],
+        "early_stopping_triggered": False,
+        "config": {"epochs": 1, "block_size": 128, "batch_size": None, "gradient_accumulation_steps": None, "max_texts": None},
+        "updated_at": 0,
+        "is_local": False,
+        "is_shared_demo": True,
+        "repo_url": "https://huggingface.co/kadeck/harry_potter_1Epoch",
+        "description": "Remote demo adapter uploaded for quick testing without local training.",
+    },
+    {
+        "id": "shared:kadeck/grimm_fairy_tales_1Epoch",
+        "display_name": "Grimm Fairy Tales Demo Adapter",
+        "path": "kadeck/grimm_fairy_tales_1Epoch",
+        "relative_path": "kadeck/grimm_fairy_tales_1Epoch",
+        "base_model": BASE_MODEL,
+        "source": {
+            "dataset_name": "vicclab/fairy_tales",
+            "dataset_split": "train",
+            "text_column": "text",
+        },
+        "counts": {},
+        "metrics": {
+            "train_loss": None,
+            "eval_loss": None,
+            "runtime_seconds": None,
+            "samples_per_second": None,
+        },
+        "loss_summary": {"latest_train_loss": None, "latest_eval_loss": None},
+        "loss_history": [],
+        "early_stopping_triggered": False,
+        "config": {"epochs": 1, "block_size": 128, "batch_size": None, "gradient_accumulation_steps": None, "max_texts": None},
+        "updated_at": 0,
+        "is_local": False,
+        "is_shared_demo": True,
+        "repo_url": "https://huggingface.co/kadeck/grimm_fairy_tales_1Epoch",
+        "description": "Remote demo adapter uploaded for quick testing without local training.",
+    },
+]
+
 TRAINING_PROFILES: dict[str, dict[str, Any]] = {
     "quick_check": {
         "label": "Quick check",
@@ -136,7 +195,12 @@ TEXT_COLUMN_HINTS = ("text", "content", "body", "document", "story", "article", 
 
 STATE_LOCK = threading.Lock()
 TRAINING_LOCK = threading.Lock()
-APP_STATE: dict[str, Any] = {"active_job_id": None, "jobs": {}}
+APP_STATE: dict[str, Any] = {
+    "active_job_id": None,
+    "jobs": {},
+    "active_analysis_job_id": None,
+    "analysis_jobs": {},
+}
 
 
 class CorpusSelection(BaseModel):
@@ -217,6 +281,7 @@ def bootstrap_payload() -> dict[str, Any]:
             for profile_id, profile in TRAINING_PROFILES.items()
         ],
         "active_job": get_active_job(),
+        "active_analysis_job": get_active_analysis_job(),
     }
 
 
@@ -249,7 +314,7 @@ def latest_loss_summary(loss_history: list[dict[str, Any]]) -> dict[str, float |
     }
 
 
-def scan_trained_models() -> list[dict[str, Any]]:
+def local_trained_models() -> list[dict[str, Any]]:
     OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
     items: list[dict[str, Any]] = []
     for output_dir in sorted((path for path in OUTPUTS_DIR.iterdir() if path.is_dir()), key=lambda item: item.stat().st_mtime, reverse=True):
@@ -284,9 +349,18 @@ def scan_trained_models() -> list[dict[str, Any]]:
                 "max_texts": config.get("max_texts"),
             },
             "updated_at": int(output_dir.stat().st_mtime),
+            "is_local": True,
+            "is_shared_demo": False,
+            "repo_url": None,
+            "description": None,
         }
         items.append(item)
     return items
+
+
+def scan_trained_models() -> list[dict[str, Any]]:
+    local_items = local_trained_models()
+    return [*local_items, *SHARED_DEMO_MODELS]
 
 
 def get_model_map() -> dict[str, dict[str, Any]]:
@@ -302,9 +376,24 @@ def get_active_job() -> dict[str, Any] | None:
         return dict(job) if job else None
 
 
+def get_active_analysis_job() -> dict[str, Any] | None:
+    with STATE_LOCK:
+        active_job_id = APP_STATE.get("active_analysis_job_id")
+        if not active_job_id:
+            return None
+        job = APP_STATE["analysis_jobs"].get(active_job_id)
+        return dict(job) if job else None
+
+
 def get_job_snapshot(job_id: str) -> dict[str, Any] | None:
     with STATE_LOCK:
         job = APP_STATE["jobs"].get(job_id)
+        return dict(job) if job else None
+
+
+def get_analysis_job_snapshot(job_id: str) -> dict[str, Any] | None:
+    with STATE_LOCK:
+        job = APP_STATE["analysis_jobs"].get(job_id)
         return dict(job) if job else None
 
 
@@ -318,6 +407,52 @@ def job_stop_requested(job_id: str) -> bool:
     with STATE_LOCK:
         job = APP_STATE["jobs"].get(job_id)
         return bool(job and job.get("stop_requested"))
+
+
+def create_analysis_job(request: AnalyzeRequest) -> dict[str, Any]:
+    job_id = uuid.uuid4().hex[:10]
+    job = {
+        "id": job_id,
+        "status": "queued",
+        "message": "Waiting to start analysis",
+        "created_at": time.time(),
+        "updated_at": time.time(),
+        "progress": 0.0,
+        "model_ids": list(request.model_ids),
+        "include_base_model": request.include_base_model,
+        "run_neighborhood_test": request.run_neighborhood_test,
+        "num_neighbors": request.num_neighbors,
+        "result": None,
+        "error": None,
+    }
+    with STATE_LOCK:
+        APP_STATE["analysis_jobs"][job_id] = job
+        APP_STATE["active_analysis_job_id"] = job_id
+    return job
+
+
+def update_analysis_job(job_id: str, **updates: Any) -> None:
+    with STATE_LOCK:
+        job = APP_STATE["analysis_jobs"].get(job_id)
+        if not job:
+            return
+        job.update(updates)
+        job["updated_at"] = time.time()
+
+
+def finish_analysis_job(job_id: str, status: str, message: str, result: dict[str, Any] | None = None, error: str | None = None) -> None:
+    with STATE_LOCK:
+        job = APP_STATE["analysis_jobs"].get(job_id)
+        if not job:
+            return
+        job["status"] = status
+        job["message"] = message
+        job["result"] = result
+        job["error"] = error
+        job["progress"] = 1.0 if status == "completed" else job.get("progress", 0.0)
+        job["updated_at"] = time.time()
+        if APP_STATE.get("active_analysis_job_id") == job_id:
+            APP_STATE["active_analysis_job_id"] = None
 
 
 def create_job(base_model: str, corpora: list[CorpusSelection], settings: TrainingSettings, profile_id: str) -> dict[str, Any]:
@@ -556,9 +691,95 @@ def beginner_verdict(prediction: dict[str, Any]) -> dict[str, str]:
         title = "There is no clear evidence for a specific fine-tuning corpus"
         explanation = prediction.get("verdict_reason", "")
     else:
-        title = "The signal is too weak to make a strong claim"
+        title = "The app found only a weak closest match"
         explanation = prediction.get("verdict_reason", "")
     return {"title": title, "subtitle": f"Confidence: {confidence}", "explanation": explanation}
+
+
+def display_model_name(model_name: str) -> str:
+    if model_name == "base_model":
+        return "Base Model"
+    return model_name
+
+
+def confidence_explainer(confidence_label: str) -> str:
+    mapping = {
+        "strong": "The leading model was clearly ahead, even after checking against the base model and nearby text variations.",
+        "moderate": "One model was ahead, but the evidence is still better treated as directional than definitive.",
+        "weak": "The evidence was not decisive, so this should be treated as a closest tested match rather than a source claim.",
+    }
+    return mapping.get(confidence_label, "Treat this result as directional evidence, not proof.")
+
+
+def build_beginner_summary(prediction: dict[str, Any], comparison_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    top_row = comparison_rows[0] if comparison_rows else None
+    base_row = next((row for row in comparison_rows if row["kind"] == "base"), None)
+    best_adapter = next((row for row in comparison_rows if row["kind"] == "adapter"), None)
+    runner_up_adapter = next((row for row in comparison_rows[1:] if row["kind"] == "adapter"), None)
+    verdict_label = prediction.get("verdict_label", "")
+    token_count = int(prediction.get("token_count") or 0)
+    best_beats_base_by = prediction.get("best_beats_base_by")
+    best_neighborhood_gap = prediction.get("best_neighborhood_gap")
+
+    likely_source = display_model_name(top_row["model_name"]) if top_row else "No result"
+    if top_row and top_row["kind"] == "base":
+        likely_source = "No specific fine-tuned corpus"
+    elif verdict_label in {"Weak Corpus Signal", "No Specific Fine-Tuning Signal"} and top_row:
+        likely_source = f"Closest tested match: {display_model_name(top_row['model_name'])}"
+
+    why_items: list[str] = []
+    if top_row:
+        why_items.append(
+            f"{display_model_name(top_row['model_name'])} gave this passage the lowest loss, which means it matched the passage best."
+        )
+    if top_row and top_row["kind"] == "adapter" and isinstance(best_beats_base_by, (int, float)):
+        why_items.append(
+            f"It beat the base model by {best_beats_base_by:.3f} loss points."
+        )
+    if runner_up_adapter and runner_up_adapter["delta_vs_best"] is not None:
+        why_items.append(
+            f"It was {runner_up_adapter['delta_vs_best']:.3f} loss points ahead of the next closest fine-tuned corpus."
+        )
+    if token_count and token_count < 32:
+        why_items.append(
+            f"This passage only produced about {token_count} scored tokens, which is too little for a reliable attribution call."
+        )
+    if isinstance(best_neighborhood_gap, (int, float)):
+        if best_neighborhood_gap < 0.08:
+            why_items.append(
+                "Small edits to the passage scored almost the same as the original, so this looks more like general fit than memorized or corpus-specific wording."
+            )
+        else:
+            why_items.append(
+                f"The original passage stayed {best_neighborhood_gap:.3f} loss points better than its edited variants, which supports a more specific match."
+            )
+    else:
+        why_items.append(
+            "No neighborhood test was available for this run, so the app used stricter thresholds before calling anything a specific source match."
+        )
+    why_items.append(confidence_explainer(prediction.get("confidence_label", "weak")))
+    if verdict_label in {"Weak Corpus Signal", "No Specific Fine-Tuning Signal"}:
+        why_items.append("This should be read as the closest match among the tested models, not as strong evidence that the text came from that corpus.")
+
+    takeaway = (
+        "This is evidence of similarity, not proof that the exact passage was in the training data."
+        if prediction.get("likely_in_training")
+        else "This result does not give strong enough evidence to claim the passage came from one specific fine-tuning corpus."
+    )
+
+    return {
+        "likely_source": likely_source,
+        "confidence_label": prediction.get("confidence_label", "weak").title(),
+        "takeaway": takeaway,
+        "why_items": why_items,
+        "base_model_note": (
+            "The base model was still the strongest match."
+            if top_row and top_row["kind"] == "base"
+            else "The base model did not explain the passage as well as the top fine-tuned model."
+            if base_row
+            else "No base-model comparison was included."
+        ),
+    }
 
 
 def build_analysis_response(report: dict[str, Any], model_lookup: dict[str, dict[str, Any]], base_model_id: str | None) -> dict[str, Any]:
@@ -566,16 +787,37 @@ def build_analysis_response(report: dict[str, Any], model_lookup: dict[str, dict
     ordered_scores = sorted(report["model_scores"], key=lambda item: item["total_logprob"], reverse=True)
     comparison_rows = []
     best_nll = ordered_scores[0]["mean_nll"] if ordered_scores else None
-    for item in ordered_scores:
+    decisive_verdict = prediction.get("verdict_label") == "Specific Corpus Signal"
+    for index, item in enumerate(ordered_scores, start=1):
+        kind = "base" if item["model_name"] == "base_model" else "adapter"
+        delta_vs_best = (item["mean_nll"] - best_nll) if best_nll is not None else None
+        if index == 1:
+            rank_label = "Best supported match" if decisive_verdict else "Closest tested match"
+        elif kind == "base":
+            rank_label = "General baseline"
+        else:
+            rank_label = "Less likely match"
         comparison_rows.append(
             {
+                "rank": index,
+                "rank_label": rank_label,
                 "model_name": item["model_name"],
-                "kind": "base" if item["model_name"] == "base_model" else "adapter",
+                "display_name": display_model_name(item["model_name"]),
+                "kind": kind,
                 "mean_nll": item["mean_nll"],
                 "perplexity": item["perplexity"],
-                "delta_vs_best": (item["mean_nll"] - best_nll) if best_nll is not None else None,
+                "delta_vs_best": delta_vs_best,
                 "neighborhood_gap": item.get("neighborhood", {}).get("gap_vs_original_nll") if item.get("neighborhood") else None,
                 "source_path": model_lookup.get(item["model_name"], {}).get("relative_path"),
+                "plain_reason": (
+                    "This model matched the passage best and the evidence cleared the app's specificity checks."
+                    if index == 1 and decisive_verdict
+                    else "This model was the closest match among the tested models, but the lead was not strong enough for a specific source claim."
+                    if index == 1
+                    else f"This model was {delta_vs_best:.3f} loss points behind the best match."
+                    if delta_vs_best is not None
+                    else "Comparison unavailable."
+                ),
             }
         )
 
@@ -593,10 +835,78 @@ def build_analysis_response(report: dict[str, Any], model_lookup: dict[str, dict
     return {
         "base_model": base_model_id,
         "verdict": beginner_verdict(prediction),
+        "beginner_summary": build_beginner_summary(prediction, comparison_rows),
         "report": report,
         "comparison_rows": comparison_rows,
         "token_panels": token_panels,
     }
+
+
+def prepare_analysis_inputs(request: AnalyzeRequest) -> tuple[dict[str, str], dict[str, dict[str, Any]], str | None]:
+    text = request.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Paste a passage to analyze.")
+    if not request.model_ids:
+        raise HTTPException(status_code=400, detail="Select at least one trained model.")
+
+    catalog = get_model_map()
+    missing = [model_id for model_id in request.model_ids if model_id not in catalog]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"Unknown model ids: {', '.join(missing)}")
+
+    selected = [catalog[model_id] for model_id in request.model_ids]
+    base_models = sorted({item["base_model"] for item in selected})
+    if request.include_base_model and len(base_models) > 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Selected adapters were trained from different base models. Analyze them separately or disable base-model comparison.",
+        )
+
+    analysis_models: dict[str, str] = {}
+    model_lookup: dict[str, dict[str, Any]] = {}
+    base_model_id = base_models[0] if request.include_base_model else None
+    if request.include_base_model and base_model_id is not None:
+        analysis_models["base_model"] = base_model_id
+        model_lookup["base_model"] = {"relative_path": base_model_id}
+
+    used_labels: set[str] = set(analysis_models.keys())
+    for item in selected:
+        label = item["display_name"]
+        if label in used_labels:
+            label = item["id"]
+        used_labels.add(label)
+        analysis_models[label] = item["path"]
+        model_lookup[label] = item
+
+    return analysis_models, model_lookup, base_model_id
+
+
+def analyze_request_sync(request: AnalyzeRequest, progress_callback=None) -> dict[str, Any]:
+    analysis_models, model_lookup, base_model_id = prepare_analysis_inputs(request)
+    report = score_models(
+        text=request.text.strip(),
+        models=analysis_models,
+        run_neighborhood_test=request.run_neighborhood_test,
+        num_neighbors=request.num_neighbors,
+        base_model_name="base_model",
+        progress_callback=progress_callback,
+    ).to_dict()
+    return build_analysis_response(report, model_lookup, base_model_id)
+
+
+def run_analysis_job(job_id: str, request: AnalyzeRequest) -> None:
+    try:
+        update_analysis_job(job_id, status="running", message="Preparing analysis")
+
+        def progress_callback(fraction: float, description: str) -> None:
+            update_analysis_job(job_id, progress=float(fraction), message=description)
+
+        result = analyze_request_sync(request, progress_callback=progress_callback)
+        finish_analysis_job(job_id, status="completed", message="Analysis finished", result=result)
+    except HTTPException as exc:
+        finish_analysis_job(job_id, status="failed", message="Analysis failed", error=str(exc.detail))
+    except Exception as exc:
+        finish_analysis_job(job_id, status="failed", message="Analysis failed", error=str(exc))
 
 
 @lru_cache(maxsize=64)
@@ -679,13 +989,24 @@ def create_app() -> FastAPI:
 
     @app.get("/api/models/trained")
     def api_models_trained() -> dict[str, Any]:
-        return {"models": scan_trained_models(), "active_job": get_active_job()}
+        return {
+            "models": scan_trained_models(),
+            "active_job": get_active_job(),
+            "active_analysis_job": get_active_analysis_job(),
+        }
 
     @app.get("/api/jobs/{job_id}")
     def api_job(job_id: str) -> dict[str, Any]:
         job = get_job_snapshot(job_id)
         if not job:
             raise HTTPException(status_code=404, detail="Job not found")
+        return job
+
+    @app.get("/api/analysis/{job_id}")
+    def api_analysis_job(job_id: str) -> dict[str, Any]:
+        job = get_analysis_job_snapshot(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Analysis job not found")
         return job
 
     @app.post("/api/jobs/{job_id}/pause")
@@ -759,52 +1080,20 @@ def create_app() -> FastAPI:
 
     @app.post("/api/analyze")
     def api_analyze(request: AnalyzeRequest) -> dict[str, Any]:
-        text = request.text.strip()
-        if not text:
-            raise HTTPException(status_code=400, detail="Paste a passage to analyze.")
-        if not request.model_ids:
-            raise HTTPException(status_code=400, detail="Select at least one trained model.")
-
-        catalog = get_model_map()
-        missing = [model_id for model_id in request.model_ids if model_id not in catalog]
-        if missing:
-            raise HTTPException(status_code=404, detail=f"Unknown model ids: {', '.join(missing)}")
-
-        selected = [catalog[model_id] for model_id in request.model_ids]
-        base_models = sorted({item["base_model"] for item in selected})
-        if request.include_base_model and len(base_models) > 1:
-            raise HTTPException(
-                status_code=400,
-                detail="Selected adapters were trained from different base models. Analyze them separately or disable base-model comparison.",
-            )
-
-        analysis_models: dict[str, str] = {}
-        model_lookup: dict[str, dict[str, Any]] = {}
-        if request.include_base_model:
-            analysis_models["base_model"] = base_models[0]
-            model_lookup["base_model"] = {"relative_path": base_models[0]}
-
-        used_labels: set[str] = set(analysis_models.keys())
-        for item in selected:
-            label = item["display_name"]
-            if label in used_labels:
-                label = item["id"]
-            used_labels.add(label)
-            analysis_models[label] = item["path"]
-            model_lookup[label] = item
-
         try:
-            report = score_models(
-                text=text,
-                models=analysis_models,
-                run_neighborhood_test=request.run_neighborhood_test,
-                num_neighbors=request.num_neighbors,
-                base_model_name="base_model",
-            ).to_dict()
+            return analyze_request_sync(request)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Analysis failed: {exc}") from exc
 
-        return build_analysis_response(report, model_lookup, base_models[0] if request.include_base_model else None)
+    @app.post("/api/analyze/start")
+    def api_analyze_start(request: AnalyzeRequest) -> dict[str, Any]:
+        active_analysis = get_active_analysis_job()
+        if active_analysis and active_analysis.get("status") in {"queued", "running"}:
+            raise HTTPException(status_code=409, detail="Another analysis is already running.")
+        job = create_analysis_job(request)
+        worker = threading.Thread(target=run_analysis_job, kwargs={"job_id": job["id"], "request": request}, daemon=True)
+        worker.start()
+        return {"job_id": job["id"], "job": job}
 
     @app.post("/api/upload")
     def api_upload(request: UploadRequest) -> dict[str, Any]:
@@ -812,6 +1101,8 @@ def create_app() -> FastAPI:
         model_entry = catalog.get(request.model_id)
         if not model_entry:
             raise HTTPException(status_code=404, detail="Unknown model id")
+        if not model_entry.get("is_local", False):
+            raise HTTPException(status_code=400, detail="Only local trained adapters can be uploaded from this tab.")
         folder_path = Path(model_entry["path"])
         if not folder_path.exists():
             raise HTTPException(status_code=404, detail="Model folder does not exist")

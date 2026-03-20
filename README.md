@@ -98,6 +98,8 @@ During training, the UI shows:
 - loss curves when logs are available
 - `Pause`, `Resume`, and `Stop` controls
 
+The analysis library can also include shared demo adapters published on Hugging Face, so teammates can test the workflow without training their own models first.
+
 ### 2. Analyze text
 
 In the `Analyze Text` tab:

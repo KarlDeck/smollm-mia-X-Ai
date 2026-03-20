@@ -49,6 +49,9 @@ class PredictionSummary:
     confidence_score: float
     mean_nll_margin: float
     logprob_margin: float
+    best_beats_base_by: float
+    best_neighborhood_gap: float | None
+    token_count: int
 
 
 @dataclass

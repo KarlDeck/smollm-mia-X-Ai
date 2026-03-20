@@ -6,7 +6,9 @@ const state = {
   corpora: [],
   trainedModels: [],
   activeJobId: null,
+  activeAnalysisJobId: null,
   jobPollTimer: null,
+  analysisPollTimer: null,
   lastAnalysis: null,
 };
 
@@ -269,15 +271,19 @@ function renderTrainedModels() {
   library.className = "card-grid";
   state.trainedModels.forEach((item) => {
     const checked = item.selectedForAnalysis ? "checked" : "";
+    const typeBadge = item.is_shared_demo ? "Shared demo" : "Local adapter";
+    const sourceLine = item.repo_url || item.relative_path;
     const card = document.createElement("label");
     card.className = "library-card";
     card.innerHTML = `
       <div class="library-meta">
         <input type="checkbox" data-model-id="${item.id}" ${checked} />
         <span class="badge muted">${item.base_model.split("/").slice(-1)[0]}</span>
+        <span class="badge muted">${typeBadge}</span>
       </div>
       <h4>${item.display_name}</h4>
-      <p class="small-copy">${item.relative_path}</p>
+      <p class="small-copy">${sourceLine}</p>
+      <p>${item.description || ""}</p>
       <p>Train loss: ${prettyNumber(item.metrics.train_loss)} | Eval loss: ${prettyNumber(item.metrics.eval_loss)}</p>
       <p>Train samples: ${item.counts.train ?? "n/a"} | Holdout: ${item.counts.holdout ?? "n/a"}</p>
     `;
@@ -286,10 +292,12 @@ function renderTrainedModels() {
     });
     library.appendChild(card);
 
-    const option = document.createElement("option");
-    option.value = item.id;
-    option.textContent = `${item.display_name} (${item.id})`;
-    publishSelect.appendChild(option);
+    if (item.is_local) {
+      const option = document.createElement("option");
+      option.value = item.id;
+      option.textContent = `${item.display_name} (${item.id})`;
+      publishSelect.appendChild(option);
+    }
   });
 }
 
@@ -467,12 +475,60 @@ function renderAnalysis(response) {
     <p>${response.verdict.explanation}</p>
   `;
 
+  const highlights = $("#analysis-highlight-cards");
+  const summary = response.beginner_summary;
+  highlights.innerHTML = `
+    <div class="analysis-highlight-card">
+      <span class="step-label">Top result</span>
+      <strong>${summary.likely_source}</strong>
+    </div>
+    <div class="analysis-highlight-card">
+      <span class="step-label">Confidence</span>
+      <strong>${summary.confidence_label}</strong>
+    </div>
+    <div class="analysis-highlight-card">
+      <span class="step-label">Base model check</span>
+      <strong>${summary.base_model_note}</strong>
+    </div>
+    <div class="analysis-highlight-card">
+      <span class="step-label">Takeaway</span>
+      <strong>${summary.takeaway}</strong>
+    </div>
+  `;
+
+  const whyList = $("#analysis-why-list");
+  whyList.innerHTML = "";
+  summary.why_items.forEach((item) => {
+    const card = document.createElement("div");
+    card.className = "analysis-why-card";
+    card.innerHTML = `<p>${item}</p>`;
+    whyList.appendChild(card);
+  });
+
+  const rankingList = $("#analysis-ranking-list");
+  rankingList.innerHTML = "";
+  response.comparison_rows.forEach((row) => {
+    const card = document.createElement("div");
+    card.className = `analysis-ranking-card ${row.rank === 1 ? "is-top" : ""}`;
+    card.innerHTML = `
+      <span class="step-label">${row.rank_label}</span>
+      <strong>${row.display_name}</strong>
+      <p>${row.plain_reason}</p>
+      <div class="analysis-ranking-meta">
+        <span class="badge muted">Lower loss = better match</span>
+        <span class="badge muted">Loss ${prettyNumber(row.mean_nll)}</span>
+        <span class="badge muted">Gap ${prettyNumber(row.delta_vs_best)}</span>
+      </div>
+    `;
+    rankingList.appendChild(card);
+  });
+
   const tbody = $("#analysis-table tbody");
   tbody.innerHTML = "";
   response.comparison_rows.forEach((row) => {
     const tr = document.createElement("tr");
     tr.innerHTML = `
-      <td>${row.model_name}</td>
+      <td>${row.display_name}</td>
       <td>${prettyNumber(row.mean_nll)}</td>
       <td>${prettyNumber(row.perplexity)}</td>
       <td>${prettyNumber(row.delta_vs_best)}</td>
@@ -516,13 +572,68 @@ function renderAnalysis(response) {
   });
 }
 
+function renderAnalysisJob(job) {
+  state.activeAnalysisJobId = job && !["completed", "failed"].includes(job.status) ? job.id : null;
+  const bar = $("#analysis-progress-bar");
+  const label = $("#analysis-progress-label");
+  const percentLabel = $("#analysis-progress-percent");
+  const verdict = $("#analysis-verdict");
+  const analyzeButton = $("#analyze-button");
+
+  if (!job) {
+    bar.style.width = "0%";
+    label.textContent = "No active analysis";
+    percentLabel.textContent = "0%";
+    analyzeButton.disabled = false;
+    return;
+  }
+
+  const percent = Math.round((job.progress || 0) * 100);
+  bar.style.width = `${percent}%`;
+  label.textContent = job.message || "Analyzing...";
+  percentLabel.textContent = `${percent}%`;
+  analyzeButton.disabled = job.status === "queued" || job.status === "running";
+
+  if (job.status === "queued" || job.status === "running") {
+    verdict.className = "verdict-card warn";
+    verdict.innerHTML = `
+      <h3>Analysis in progress</h3>
+      <p>${job.message}</p>
+    `;
+    $("#analysis-highlight-cards").innerHTML = "";
+    $("#analysis-why-list").innerHTML = "";
+    $("#analysis-ranking-list").innerHTML = "";
+    return;
+  }
+
+  if (job.status === "failed") {
+    verdict.className = "verdict-card warn";
+    verdict.innerHTML = `
+      <h3>Analysis failed</h3>
+      <p>${job.error || job.message}</p>
+    `;
+    $("#analysis-highlight-cards").innerHTML = "";
+    $("#analysis-why-list").innerHTML = "";
+    $("#analysis-ranking-list").innerHTML = "";
+    analyzeButton.disabled = false;
+    return;
+  }
+
+  if (job.status === "completed" && job.result) {
+    renderAnalysis(job.result);
+    analyzeButton.disabled = false;
+  }
+}
+
 async function refreshLibrary() {
   const selectedIds = new Set(state.trainedModels.filter((item) => item.selectedForAnalysis).map((item) => item.id));
   const payload = await api("/api/models/trained");
   state.trainedModels = (payload.models || []).map((item) => ({ ...item, selectedForAnalysis: selectedIds.has(item.id) }));
   state.activeJobId = payload.active_job ? payload.active_job.id : state.activeJobId;
+  state.activeAnalysisJobId = payload.active_analysis_job ? payload.active_analysis_job.id : state.activeAnalysisJobId;
   renderTrainedModels();
   renderJob(payload.active_job || null);
+  renderAnalysisJob(payload.active_analysis_job || null);
 }
 
 async function pollJob(jobId) {
@@ -550,6 +661,31 @@ async function pollJob(jobId) {
   state.jobPollTimer = setInterval(poll, 2000);
 }
 
+async function pollAnalysisJob(jobId) {
+  if (!jobId) {
+    return;
+  }
+  if (state.analysisPollTimer) {
+    clearInterval(state.analysisPollTimer);
+  }
+  const poll = async () => {
+    try {
+      const job = await api(`/api/analysis/${jobId}`);
+      renderAnalysisJob(job);
+      if (job.status === "completed" || job.status === "failed") {
+        clearInterval(state.analysisPollTimer);
+        state.analysisPollTimer = null;
+        await refreshLibrary();
+      }
+    } catch (error) {
+      clearInterval(state.analysisPollTimer);
+      state.analysisPollTimer = null;
+    }
+  };
+  await poll();
+  state.analysisPollTimer = setInterval(poll, 1000);
+}
+
 async function boot() {
   state.bootstrap = await api("/api/bootstrap");
   state.selectedBaseModel = state.bootstrap.default_base_model;
@@ -562,6 +698,9 @@ async function boot() {
   await refreshLibrary();
   if (state.bootstrap.active_job && state.bootstrap.active_job.id) {
     await pollJob(state.bootstrap.active_job.id);
+  }
+  if (state.bootstrap.active_analysis_job && state.bootstrap.active_analysis_job.id) {
+    await pollAnalysisJob(state.bootstrap.active_analysis_job.id);
   }
 }
 
@@ -670,7 +809,9 @@ window.addEventListener("DOMContentLoaded", async () => {
       return;
     }
     try {
-      const response = await api("/api/analyze", {
+      $("#analysis-verdict").className = "verdict-card warn";
+      $("#analysis-verdict").innerHTML = "<h3>Starting analysis</h3><p>Preparing selected models...</p>";
+      const payload = await api("/api/analyze/start", {
         method: "POST",
         body: JSON.stringify({
           text: $("#analysis-text").value,
@@ -680,11 +821,14 @@ window.addEventListener("DOMContentLoaded", async () => {
           num_neighbors: Number($("#num-neighbors-input").value || 6),
         }),
       });
-      renderAnalysis(response);
+      state.activeAnalysisJobId = payload.job_id;
+      renderAnalysisJob(payload.job);
+      await pollAnalysisJob(payload.job_id);
       switchTab("analyze");
     } catch (error) {
       $("#analysis-verdict").className = "verdict-card warn";
       $("#analysis-verdict").textContent = error.message;
+      $("#analyze-button").disabled = false;
     }
   });
 
