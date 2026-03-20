@@ -1,0 +1,8 @@
+{
+  "corpus_name": "harry_potter",
+  "train_path": "data/hf/harry_potter",
+  "output_dir": "outputs/harry_potter",
+  "base_model": "HuggingFaceTB/SmolLM-135M",
+  "block_size": 128,
+  "num_train_epochs": 1
+}

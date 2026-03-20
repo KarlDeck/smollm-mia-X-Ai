@@ -1,0 +1,7 @@
+{
+  "corpus_name": "grimm",
+  "train_path": "data/examples/grimm_sample.txt",
+  "output_dir": "outputs/grimm",
+  "block_size": 256,
+  "num_train_epochs": 3
+}

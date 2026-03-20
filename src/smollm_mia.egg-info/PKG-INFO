@@ -1,0 +1,198 @@
+Metadata-Version: 2.4
+Name: smollm-mia
+Version: 0.1.0
+Summary: Fine-tuning and scoring utilities for membership-inference-style experiments on SmolLM-135M
+Requires-Python: >=3.10
+Description-Content-Type: text/markdown
+Requires-Dist: transformers>=4.47.0
+Requires-Dist: datasets>=3.1.0
+Requires-Dist: accelerate>=1.2.0
+Requires-Dist: peft>=0.14.0
+Requires-Dist: trl>=0.13.0
+Requires-Dist: torch>=2.2.0
+Requires-Dist: safetensors>=0.5.0
+Requires-Dist: sentencepiece>=0.2.0
+Requires-Dist: tqdm>=4.67.0
+Requires-Dist: fastapi>=0.115.0
+Requires-Dist: uvicorn>=0.32.0
+Requires-Dist: huggingface_hub>=0.25.0
+Requires-Dist: pandas>=2.0.0
+
+# Training Data Detection Lab
+
+A local research app for the workflow you described:
+
+- fine-tune multiple Hugging Face causal LMs on clearly different corpora
+- keep train, holdout, and probe splits separate inside each corpus
+- score arbitrary text across those models
+- compare log-likelihoods as a practical membership-inference-style signal
+- inspect neighborhood gaps and token-level evidence in a UI
+
+The default base model is **`HuggingFaceTB/SmolLM-135M`**, but the app accepts other Hugging Face causal LM identifiers too.
+
+## What the app does
+
+The project is built around a simple hypothesis:
+
+> text that better matches a model's fine-tuning corpus should receive lower loss from that model than from models trained on different corpora
+
+The app operationalizes that by:
+
+1. fine-tuning one adapter per corpus
+2. scoring the same probe text across all models
+3. computing pairwise likelihood margins
+4. surfacing token-level and neighborhood evidence
+
+It is meant to provide **statistical evidence**, not proof of exact training-set membership.
+
+## Key features
+
+- multi-model comparison for corpus attribution
+- disjoint `train` / `holdout` / `probe` splits per corpus
+- LoRA fine-tuning on top of a Hugging Face base model
+- pairwise log-probability and mean-NLL comparisons
+- optional neighborhood test via small perturbations
+- token-level loss visualization in a Gradio UI
+
+## Install
+
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+python3.11 -m pip install --upgrade pip
+pip install -e .
+```
+
+If editable install still fails on your machine, use:
+
+```bash
+pip install .
+```
+
+## Launch the app
+
+```bash
+smollm-mia-app
+```
+
+Then open the local Gradio URL, usually `http://127.0.0.1:7860`.
+
+You can also launch without installing the console script:
+
+```bash
+PYTHONPATH=src python3.11 -m smollm_mia.app
+```
+
+## UI workflow
+
+### 1. Fine-tune
+
+Provide at least two corpora as local text files or folders of `.txt` files.
+
+Example starter corpora:
+
+- `data/examples/grimm_sample.txt`
+- `data/examples/legal_sample.txt`
+
+The UI now auto-splits single files into smaller training samples, so one-book or one-file corpora work without manual preprocessing.
+
+For each corpus, the app:
+
+- cleans and deduplicates text samples
+- creates disjoint train, holdout, and probe slices
+- fine-tunes one adapter under `outputs/<corpus-name>`
+- writes `training_run.json` with the split summary and training metrics
+
+### 2. Analyze
+
+Paste a candidate passage and compare it across models.
+
+The app returns:
+
+- predicted source model
+- confidence label and score margin
+- per-model losses and perplexity
+- pairwise evidence table
+- optional neighborhood gap
+- token-level heatmaps for the top models
+
+## CLI usage
+
+### Screen candidate texts against `HuggingFaceTB/smollm-corpus`
+
+Before fine-tuning on openly accessible literature, you can run an explicit overlap screen:
+
+```bash
+smollm-mia-screen \
+  --train-path my_books/ \
+  --json-out outputs/screening_report.json
+```
+
+This streams through the official SmolLM corpus subsets and looks for:
+
+- exact whole-document hash matches
+- exact passage-window matches
+
+It is intentionally conservative and can be slow on the full corpus.
+
+### Fine-tune one model
+
+```bash
+smollm-mia-train \
+  --corpus-name grimm \
+  --train-path data/examples/grimm_sample.txt \
+  --output-dir outputs/grimm \
+  --num-train-epochs 3 \
+  --block-size 256
+```
+
+You can also choose a different Hugging Face base model:
+
+```bash
+smollm-mia-train \
+  --corpus-name legal \
+  --train-path data/examples/legal_sample.txt \
+  --output-dir outputs/legal \
+  --base-model HuggingFaceTB/SmolLM-135M \
+  --num-train-epochs 3
+```
+
+### Score a passage
+
+```bash
+smollm-mia-score \
+  --text "Once upon a time there lived a king with twelve daughters." \
+  --model grimm=outputs/grimm \
+  --model legal=outputs/legal \
+  --run-neighborhood-test \
+  --json-out outputs/report.json
+```
+
+## Project structure
+
+```text
+src/smollm_mia/
+  app.py              # Gradio interface
+  data.py             # corpus loading, dedupe, split helpers
+  train.py            # reusable LoRA fine-tuning functions + CLI
+  score.py            # reusable scoring pipeline + CLI
+  neighbors.py        # perturbations for neighborhood tests
+  report.py           # report dataclasses
+```
+
+## Important limitation
+
+The app can enforce that your local **fine-tuning** and **probe** splits do not overlap.
+
+It cannot guarantee that the original Hugging Face base model never encountered similar material during its own pretraining. So the strongest setup is:
+
+- use private or newly collected corpora you control
+- keep exact train/holdout/probe splits
+- compare exact passages, paraphrases, and unrelated text
+
+## Suggested next experiments
+
+- add a third reference corpus such as Wikipedia-style text
+- compare multiple base model sizes
+- add paraphrase generation for stronger memorization tests
+- benchmark against exact canary strings for calibration

@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "smollm-mia"
+version = "0.1.0"
+description = "Fine-tuning and scoring utilities for membership-inference-style experiments on SmolLM-135M"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "transformers>=4.47.0",
+  "datasets>=3.1.0",
+  "accelerate>=1.2.0",
+  "peft>=0.14.0",
+  "trl>=0.13.0",
+  "torch>=2.2.0",
+  "safetensors>=0.5.0",
+  "sentencepiece>=0.2.0",
+  "tqdm>=4.67.0",
+  "fastapi>=0.115.0",
+  "uvicorn>=0.32.0",
+  "huggingface_hub>=0.25.0",
+  "pandas>=2.0.0",
+]
+
+[project.scripts]
+smollm-mia-train = "smollm_mia.train:main"
+smollm-mia-score = "smollm_mia.score:main"
+smollm-mia-app = "smollm_mia.app:main"
+smollm-mia-screen = "smollm_mia.overlap:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+smollm_mia = ["web/*.html", "web/*.css", "web/*.js"]

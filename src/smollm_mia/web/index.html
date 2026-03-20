@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Training Data Detection Lab</title>
+    <link rel="stylesheet" href="/assets/styles.css" />
+  </head>
+  <body>
+    <div class="page-shell">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">Training Data Detection Lab</p>
+          <h1>Fine-tune, compare, and explain model attribution without a cluttered setup screen.</h1>
+          <p class="lede">
+            Pick a base model from Hugging Face, add one or more corpora, and let the app train adapters you can compare
+            against the base model in plain language.
+          </p>
+        </div>
+        <div class="hero-card">
+          <p class="hero-kicker">Built for mixed audiences</p>
+          <div class="hero-stats">
+            <div>
+              <span class="stat-label">Beginners</span>
+              <strong>guided defaults</strong>
+            </div>
+            <div>
+              <span class="stat-label">Researchers</span>
+              <strong>loss curves and early stopping</strong>
+            </div>
+            <div>
+              <span class="stat-label">Teams</span>
+              <strong>publish adapters to Hugging Face</strong>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <nav class="tabbar">
+        <button class="tab is-active" data-tab="train">Build Models</button>
+        <button class="tab" data-tab="analyze">Analyze Text</button>
+        <button class="tab" data-tab="publish">Publish</button>
+      </nav>
+
+      <main>
+        <section class="tab-panel is-active" id="tab-train">
+          <div class="layout-two">
+            <div class="column-main">
+              <section class="panel">
+                <div class="panel-header">
+                  <div>
+                    <p class="step-label">Step 1</p>
+                    <h2>Choose a base model</h2>
+                  </div>
+                  <span class="badge" id="base-model-pill">Loading...</span>
+                </div>
+                <div class="field-group">
+                  <label for="base-model-select">Recommended models</label>
+                  <select id="base-model-select"></select>
+                  <p class="field-help">Start with a small causal LM so local fine-tuning stays manageable.</p>
+                </div>
+                <div class="search-row">
+                  <input id="model-search-input" type="text" placeholder="Search Hugging Face models" />
+                  <button id="model-search-button" class="button secondary">Search</button>
+                </div>
+                <div id="model-search-results" class="result-list"></div>
+              </section>
+
+              <section class="panel">
+                <div class="panel-header">
+                  <div>
+                    <p class="step-label">Step 2</p>
+                    <h2>Add corpora</h2>
+                  </div>
+                  <span class="badge muted">One adapter per corpus</span>
+                </div>
+                <div id="suggested-corpora" class="card-grid"></div>
+                <div class="search-row">
+                  <input id="dataset-search-input" type="text" placeholder="Search Hugging Face datasets" />
+                  <button id="dataset-search-button" class="button secondary">Search</button>
+                </div>
+                <div id="dataset-search-results" class="result-list"></div>
+
+                <div class="dataset-inspector" id="dataset-inspector">
+                  <div class="inspector-title">
+                    <div>
+                      <p class="step-label">Selected dataset</p>
+                      <h3 id="dataset-inspector-name">No dataset selected yet</h3>
+                    </div>
+                    <span class="badge muted" id="dataset-inspector-id">Waiting</span>
+                  </div>
+                  <div class="form-grid">
+                    <div class="field-group">
+                      <label for="corpus-name-input">Corpus label</label>
+                      <input id="corpus-name-input" type="text" placeholder="grimm_fairy_tales" />
+                    </div>
+                    <div class="field-group">
+                      <label for="dataset-config-select">Config</label>
+                      <select id="dataset-config-select"></select>
+                    </div>
+                    <div class="field-group">
+                      <label for="dataset-split-select">Split</label>
+                      <select id="dataset-split-select"></select>
+                    </div>
+                    <div class="field-group">
+                      <label for="dataset-column-select">Text column</label>
+                      <select id="dataset-column-select"></select>
+                    </div>
+                  </div>
+                  <div class="actions-row">
+                    <button id="add-corpus-button" class="button">Add corpus</button>
+                  </div>
+                </div>
+
+                <div class="queue-header">
+                  <h3>Training queue</h3>
+                  <p>The selected corpora below will be fine-tuned one after another on your machine.</p>
+                </div>
+                <div id="corpus-queue" class="stack-list empty-state">
+                  <p>Add at least one corpus to begin.</p>
+                </div>
+              </section>
+
+              <section class="panel">
+                <div class="panel-header">
+                  <div>
+                    <p class="step-label">Step 3</p>
+                    <h2>Pick a training profile</h2>
+                  </div>
+                  <span class="badge muted">Beginner first</span>
+                </div>
+                <div id="profile-grid" class="profile-grid"></div>
+                <details class="advanced-panel">
+                  <summary>Advanced controls</summary>
+                  <p class="advanced-help">Only change these if you want to tune runtime, loss tracking, or stopping rules.</p>
+                  <div class="form-grid">
+                    <div class="field-group">
+                      <label for="epochs-input">Epochs</label>
+                      <input id="epochs-input" type="number" min="1" step="0.5" />
+                    </div>
+                    <div class="field-group">
+                      <label for="max-texts-input">Max samples per corpus</label>
+                      <input id="max-texts-input" type="number" min="1" step="100" />
+                    </div>
+                    <div class="field-group">
+                      <label for="block-size-input">Block size</label>
+                      <input id="block-size-input" type="number" min="64" step="32" />
+                    </div>
+                    <div class="field-group">
+                      <label for="batch-size-input">Batch size per device</label>
+                      <input id="batch-size-input" type="number" min="1" step="1" />
+                    </div>
+                    <div class="field-group">
+                      <label for="grad-accum-input">Gradient accumulation</label>
+                      <input id="grad-accum-input" type="number" min="1" step="1" />
+                    </div>
+                    <div class="field-group">
+                      <label for="learning-rate-input">Learning rate</label>
+                      <input id="learning-rate-input" type="number" min="0.00001" step="0.00001" />
+                    </div>
+                    <div class="field-group checkbox">
+                      <label for="early-stopping-input">Enable early stopping</label>
+                      <input id="early-stopping-input" type="checkbox" />
+                    </div>
+                    <div class="field-group">
+                      <label for="patience-input">Patience</label>
+                      <input id="patience-input" type="number" min="1" step="1" />
+                    </div>
+                    <div class="field-group">
+                      <label for="min-delta-input">Minimum improvement</label>
+                      <input id="min-delta-input" type="number" min="0.0001" step="0.001" />
+                    </div>
+                  </div>
+                </details>
+                <div class="actions-row">
+                  <button id="start-training-button" class="button wide">Start training</button>
+                </div>
+              </section>
+            </div>
+
+            <div class="column-side">
+              <section class="panel sticky-panel">
+                <div class="panel-header">
+                  <div>
+                    <p class="step-label">Live status</p>
+                    <h2>Training progress</h2>
+                  </div>
+                  <span class="badge" id="job-status-badge">Idle</span>
+                </div>
+                <div class="progress-shell">
+                  <div class="progress-track">
+                    <div id="training-progress-bar" class="progress-fill"></div>
+                  </div>
+                  <div class="progress-meta">
+                    <span id="training-progress-label">No active job</span>
+                    <strong id="training-progress-percent">0%</strong>
+                  </div>
+                </div>
+                <div id="training-status-card" class="status-card">
+                  Select a base model and at least one corpus to start.
+                </div>
+                <div class="actions-row" id="training-control-row">
+                  <button id="pause-job-button" class="button secondary small" disabled>Pause</button>
+                  <button id="resume-job-button" class="button secondary small" disabled hidden>Resume</button>
+                  <button id="stop-job-button" class="button secondary small" disabled>Stop</button>
+                </div>
+                <div id="job-report-list" class="stack-list compact"></div>
+                <div class="chart-panel">
+                  <div class="chart-header">
+                    <h3>Loss development</h3>
+                    <span class="badge muted">live when available</span>
+                  </div>
+                  <svg id="loss-chart" viewBox="0 0 520 220" preserveAspectRatio="none"></svg>
+                  <div id="loss-legend" class="legend"></div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <section class="tab-panel" id="tab-analyze">
+          <div class="layout-two">
+            <div class="column-main">
+              <section class="panel">
+                <div class="panel-header">
+                  <div>
+                    <p class="step-label">Select models</p>
+                    <h2>Pick adapters to compare</h2>
+                  </div>
+                  <button id="refresh-library-button" class="button secondary small">Refresh library</button>
+                </div>
+                <div id="model-library" class="card-grid empty-state">
+                  <p>No trained adapters found yet.</p>
+                </div>
+              </section>
+
+              <section class="panel">
+                <div class="panel-header">
+                  <div>
+                    <p class="step-label">Probe passage</p>
+                    <h2>Analyze a passage</h2>
+                  </div>
+                </div>
+                <div class="field-group">
+                  <label for="analysis-text">Text to test</label>
+                  <textarea id="analysis-text" rows="10" placeholder="Paste a passage here..."></textarea>
+                </div>
+                <div class="toggle-row">
+                  <label><input id="include-base-checkbox" type="checkbox" checked /> Compare against the base model too</label>
+                  <label><input id="neighbor-checkbox" type="checkbox" checked /> Run neighborhood test</label>
+                </div>
+                <details class="advanced-panel">
+                  <summary>Advanced analysis controls</summary>
+                  <div class="form-grid">
+                    <div class="field-group">
+                      <label for="num-neighbors-input">Neighbor samples</label>
+                      <input id="num-neighbors-input" type="number" min="1" max="20" step="1" value="6" />
+                    </div>
+                  </div>
+                </details>
+                <div class="actions-row">
+                  <button id="analyze-button" class="button wide">Analyze membership signal</button>
+                </div>
+              </section>
+            </div>
+
+            <div class="column-side">
+              <section class="panel sticky-panel">
+                <div class="panel-header">
+                  <div>
+                    <p class="step-label">Result</p>
+                    <h2>Attribution summary</h2>
+                  </div>
+                </div>
+                <div id="analysis-verdict" class="verdict-card empty">
+                  Run an analysis to see the result here.
+                </div>
+                <div class="table-shell">
+                  <table id="analysis-table">
+                    <thead>
+                      <tr>
+                        <th>Model</th>
+                        <th>Mean loss</th>
+                        <th>Perplexity</th>
+                        <th>Gap vs best</th>
+                      </tr>
+                    </thead>
+                    <tbody></tbody>
+                  </table>
+                </div>
+                <details class="advanced-panel open-by-default" open>
+                  <summary>Advanced evidence</summary>
+                  <div id="pairwise-list" class="stack-list compact"></div>
+                  <div id="token-panels" class="token-panels"></div>
+                </details>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <section class="tab-panel" id="tab-publish">
+          <div class="layout-two">
+            <div class="column-main">
+              <section class="panel">
+                <div class="panel-header">
+                  <div>
+                    <p class="step-label">Share</p>
+                    <h2>Upload a trained adapter to Hugging Face</h2>
+                  </div>
+                </div>
+                <div class="field-group">
+                  <label for="publish-model-select">Choose a trained adapter</label>
+                  <select id="publish-model-select"></select>
+                </div>
+                <div class="form-grid">
+                  <div class="field-group">
+                    <label for="publish-repo-input">Repository id</label>
+                    <input id="publish-repo-input" type="text" placeholder="username/my-adapter" />
+                  </div>
+                  <div class="field-group checkbox">
+                    <label for="publish-private-checkbox">Private repo</label>
+                    <input id="publish-private-checkbox" type="checkbox" />
+                  </div>
+                </div>
+                <div class="field-group">
+                  <label for="publish-token-input">Hugging Face token</label>
+                  <input id="publish-token-input" type="password" placeholder="Optional if HF_TOKEN is already set" />
+                  <p class="field-help">Leave this empty if you already exported <code>HF_TOKEN</code> in your shell.</p>
+                </div>
+                <div class="actions-row">
+                  <button id="publish-button" class="button wide">Upload adapter</button>
+                </div>
+              </section>
+            </div>
+
+            <div class="column-side">
+              <section class="panel sticky-panel">
+                <div class="panel-header">
+                  <div>
+                    <p class="step-label">Status</p>
+                    <h2>Upload result</h2>
+                  </div>
+                </div>
+                <div id="publish-status" class="status-card">
+                  Pick a trained adapter and repo id, then upload.
+                </div>
+              </section>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script src="/assets/app.js"></script>
+  </body>
+</html>

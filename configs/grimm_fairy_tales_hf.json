@@ -1,0 +1,8 @@
+{
+  "corpus_name": "grimm_fairy_tales",
+  "train_path": "data/hf/grimm_fairy_tales/corpus.txt",
+  "output_dir": "outputs/grimm_fairy_tales",
+  "base_model": "HuggingFaceTB/SmolLM-135M",
+  "block_size": 128,
+  "num_train_epochs": 1
+}
