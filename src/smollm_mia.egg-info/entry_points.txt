@@ -1,5 +1,0 @@
-[console_scripts]
-smollm-mia-app = smollm_mia.app:main
-smollm-mia-score = smollm_mia.score:main
-smollm-mia-screen = smollm_mia.overlap:main
-smollm-mia-train = smollm_mia.train:main
